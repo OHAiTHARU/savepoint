@@ -57,6 +57,22 @@ All under `%LOCALAPPDATA%\Savepoint\`:
 | `snapshots\<game>\*.zip` | Pre-restore zips |
 | `logs\agent-YYYYMMDD.log` | Logs, kept 14 days |
 
+## Emulators: path variables and collections
+
+Emulators like mGBA keep saves next to the ROM, and ROM folders are in a different place on each PC. Two features cover this.
+
+**Path variables.** In **Settings → Path variables**, give each PC its own folders, e.g. `GBAROM` = `D:\Emulation\GBA\ROMS` on one PC and `E:\roms\gba` on another. Games and collections then use `%GBAROM%` just like `%APPDATA%`. A PC without a variable shows the game or collection as *not set up on this PC* instead of syncing it.
+
+**Collections.** For a folder where every subfolder is one game (`GBA\ROMS\<game>\` holding the ROM, `.sav` and save states), use **Add emulator collection…** in the tray, or **Add collection** in the web UI:
+- **Folder:** `%GBAROM%`. **Emulator exe:** `mGBA.exe`. Includes are optional; leave them empty to sync everything, ROMs included.
+- **Each subfolder becomes its own game,** with its own versions and Make head, found automatically. A folder added on one PC appears on the others, ROM and saves included.
+- **Uploads are efficient.** A ROM is uploaded once; later versions only add the saves that changed.
+- **Closing the emulator** backs up only the games whose folders changed.
+- **Tray menu:** the collection's games are under **Emulators → GBA**, which keeps the main menu short. The web UI shows a collection card that opens to its games.
+- **Deleting a game** in the web UI stops it being re-added. Its files on each PC are left alone.
+
+**Large files.** Files over the server's size limit (95 MB by default, to fit Cloudflare's 100 MB upload limit; change it in the web UI's Settings) are skipped, never deleted by restores, and listed on the version as *not backed up*. You get a one-time toast when that happens.
+
 ## Updates
 
 The app checks GitHub for a newer release a minute after it starts, then once a day. You can also use **Check for updates** in the tray menu, and turn the automatic check off in Settings. When there's a newer version:

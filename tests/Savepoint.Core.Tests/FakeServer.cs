@@ -13,6 +13,8 @@ public sealed class FakeServer
     public Dictionary<string, Game> Games { get; } = new();
     public Dictionary<string, byte[]> Blobs { get; } = new();
     public Dictionary<string, VersionInfo> Versions { get; } = new();
+    public Dictionary<string, Collection> Collections { get; } = new();
+    public int HeadsCalls { get; set; }
     public bool Offline { get; set; }
     public int BlobUploads { get; set; }
 
@@ -31,6 +33,41 @@ public sealed class FakeServer
         lock (_lock) Games[g.Id] = g;
         return g;
     }
+
+    public Collection AddCollection(string name, string rootTemplate, params string[] includes)
+    {
+        var c = new Collection { Id = "coll-" + NextId(), Name = name, RootTemplate = rootTemplate, Includes = includes.ToList() };
+        lock (_lock) Collections[c.Id] = c;
+        return c;
+    }
+
+    internal Game EnsureCollectionGame(string collectionId, string folder)
+    {
+        lock (_lock)
+        {
+            var c = Collections[collectionId];
+            var existing = Games.Values.FirstOrDefault(g =>
+                g.CollectionId == collectionId && string.Equals(g.CollectionFolder, folder, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null) return existing;
+            var g = new Game
+            {
+                Id = "game-" + NextId(),
+                Name = folder,
+                CollectionId = collectionId,
+                CollectionFolder = folder,
+                Roots = new() { new GameRoot("folder", c.RootTemplate.TrimEnd('\\') + "\\" + folder) },
+                Includes = c.Includes,
+                Excludes = c.Excludes,
+                ExeNames = c.ExeNames,
+                SyncMode = c.SyncMode,
+                MaxFileSize = MaxFileSize,
+            };
+            Games[g.Id] = g;
+            return g;
+        }
+    }
+
+    public long? MaxFileSize { get; set; }
 
     public string? HeadOf(string gameId)
     {
@@ -68,6 +105,7 @@ public sealed class FakeServer
             var v = new VersionInfo
             {
                 Id = "v-" + NextId(),
+                Skipped = req.Skipped?.ToList() ?? new(),
                 GameId = gameId,
                 ParentVersionId = req.ParentVersionId,
                 Type = req.Type,
@@ -150,9 +188,26 @@ public sealed class FakeApi : ISavepointApi
     public Task<Game> SetRootOverrideAsync(string gameId, string alias, string? pathTemplate, CancellationToken ct = default) => throw new NotSupportedException();
     public Task<Game> SetSyncEnabledAsync(string gameId, bool enabled, CancellationToken ct = default) => throw new NotSupportedException();
 
+    public Task<IReadOnlyList<Collection>> GetCollectionsAsync(CancellationToken ct = default)
+    {
+        _server.CheckOnline();
+        return Task.FromResult<IReadOnlyList<Collection>>(_server.Collections.Values.ToList());
+    }
+
+    public Task<Collection> CreateCollectionAsync(CollectionInput input, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<Collection> UpdateCollectionAsync(string collectionId, CollectionInput input, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<Collection> SetCollectionSyncEnabledAsync(string collectionId, bool enabled, CancellationToken ct = default) => throw new NotSupportedException();
+
+    public Task<Game> EnsureCollectionGameAsync(string collectionId, string folder, CancellationToken ct = default)
+    {
+        _server.CheckOnline();
+        return Task.FromResult(_server.EnsureCollectionGame(collectionId, folder));
+    }
+
     public Task<IReadOnlyDictionary<string, HeadInfo>> GetHeadsAsync(CancellationToken ct = default)
     {
         _server.CheckOnline();
+        _server.HeadsCalls++;
         var heads = _server.Games.Values.Where(g => g.HeadVersionId is not null)
             .ToDictionary(g => g.Id, g =>
             {

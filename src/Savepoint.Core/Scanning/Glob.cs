@@ -36,6 +36,11 @@ public sealed class ExcludeMatcher
         return false;
     }
 
+    /// <summary>True if the path matches any pattern (same rules as exclusion).</summary>
+    public bool Matches(string alias, string relativePath) => IsExcluded(alias, relativePath);
+
+    public bool IsEmpty => _patterns.Count == 0;
+
     internal static Regex Compile(string pattern)
     {
         pattern = pattern.TrimStart('/');
@@ -82,4 +87,23 @@ public sealed class ExcludeMatcher
         sb.Append('$');
         return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     }
+}
+
+/// <summary>Which files a game syncs: those matching an include (or all, when there are
+/// none) and no exclude.</summary>
+public sealed class FileFilter
+{
+    private readonly ExcludeMatcher _includes;
+    private readonly ExcludeMatcher _excludes;
+
+    public FileFilter(IEnumerable<string>? includes, IEnumerable<string>? excludes)
+    {
+        _includes = new ExcludeMatcher(includes ?? Array.Empty<string>());
+        _excludes = new ExcludeMatcher(excludes ?? Array.Empty<string>());
+    }
+
+    public static readonly FileFilter All = new(null, null);
+
+    public bool IsSynced(string alias, string relativePath) =>
+        (_includes.IsEmpty || _includes.Matches(alias, relativePath)) && !_excludes.IsExcluded(alias, relativePath);
 }

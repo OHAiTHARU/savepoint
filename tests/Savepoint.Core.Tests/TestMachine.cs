@@ -22,6 +22,8 @@ public sealed class TestMachine : IDisposable
             ["APPDATA"] = AppData,
             ["LOCALAPPDATA"] = Path.Combine(Root, "LocalAppData"),
             ["USERPROFILE"] = Root,
+            // Each PC keeps its ROMs somewhere different.
+            ["GBAROM"] = Path.Combine(Root, name == "pc" ? "D-drive" : "E-drive", "GBA", "ROMS"),
         });
         Engine = new SyncEngine(api, State, Paths, g => RunningGames.Contains(g.Id),
             new SyncEngineOptions { DataDirectory = DataDir, Scan = new() { LockRetries = 1, LockRetryDelay = TimeSpan.FromMilliseconds(10) } });

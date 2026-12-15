@@ -41,6 +41,8 @@ public enum NotificationKind
     ConflictResolved,
     Queued,
     QueueFlushed,
+    /// <summary>Some files are over the server's size limit and aren't backed up.</summary>
+    FilesSkipped,
     Error,
 }
 

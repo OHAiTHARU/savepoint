@@ -102,57 +102,27 @@ public sealed class TrayContext : ApplicationContext
             _menu.Items.Add(new ToolStripMenuItem($"This PC: {_agent.MachineName}") { Enabled = false });
         _menu.Items.Add(new ToolStripSeparator());
 
-        var games = _agent.Games;
-        if (games.Count == 0)
+        // Collection games live under Emulators → <collection>, so the top level stays short.
+        var games = _agent.Games.Where(g => g.CollectionId is null).ToList();
+        var collections = _agent.Collections;
+        if (games.Count == 0 && collections.Count == 0)
         {
             _menu.Items.Add(new ToolStripMenuItem("No games yet") { Enabled = false });
         }
-        foreach (var game in games.Where(g => !g.SyncEnabled))
+        foreach (var game in games)
         {
-            // Listed but inert: syncing is off for this game on this PC.
-            var off = new ToolStripMenuItem(game.Name + "  (not on this PC)") { ForeColor = SystemColors.GrayText };
-            off.DropDownItems.Add(new ToolStripMenuItem("Not synced on this PC") { Enabled = false });
-            off.DropDownItems.Add("Sync on this PC", null, (_, _) => _ = ToggleSync(game, true));
-            off.DropDownItems.Add("Open in web UI", null, (_, _) => OpenWeb(game.Id));
-            off.DropDownItems.Add(new ToolStripSeparator());
-            off.DropDownItems.Add("Edit game…", null, (_, _) => OpenGameEditor(game));
-            _menu.Items.Add(off);
+            _menu.Items.Add(BuildGameItem(game, inCollection: false));
         }
-        foreach (var game in games.Where(g => g.SyncEnabled))
+        if (collections.Count > 0)
         {
-            var conflict = _agent.ConflictFor(game.Id);
-            var running = _agent.IsRunning(game);
-            var label = game.Name + (conflict is not null ? "  ⚠" : running ? "  ▶" : "");
-            var item = new ToolStripMenuItem(label);
-            if (conflict is not null)
-            {
-                item.DropDownItems.Add(new ToolStripMenuItem("Conflict: both PCs changed this save") { Enabled = false });
-                item.DropDownItems.Add("Keep this PC's save", null, (_, _) => _ = RunWithFeedback(game, _agent.ResolveConflictAsync(game, ConflictChoice.KeepLocal)));
-                item.DropDownItems.Add("Take the server's save", null, (_, _) => _ = RunWithFeedback(game, _agent.ResolveConflictAsync(game, ConflictChoice.TakeServer)));
-                item.DropDownItems.Add("Decide in web UI", null, (_, _) => OpenWeb(game.Id));
-                item.DropDownItems.Add(new ToolStripSeparator());
-            }
-            item.DropDownItems.Add("Back up now", null, (_, _) => _ = RunWithFeedback(game, _agent.BackUpNowAsync(game)));
-            var restore = new ToolStripMenuItem("Restore latest", null, (_, _) => ConfirmRestore(game)) { Enabled = !running };
-            if (running) restore.ToolTipText = "Close the game first";
-            item.DropDownItems.Add(restore);
-            item.DropDownItems.Add("Open in web UI", null, (_, _) => OpenWeb(game.Id));
-            item.DropDownItems.Add("Open save folder", null, (_, _) => OpenSaveFolder(game));
-            item.DropDownItems.Add(new ToolStripSeparator());
-            item.DropDownItems.Add("Edit game…", null, (_, _) => OpenGameEditor(game));
-            item.DropDownItems.Add("Stop syncing on this PC", null, (_, _) =>
-            {
-                var answer = MessageBox.Show(
-                    $"Stop syncing {game.Name} on this PC?\n\nThis PC won't back it up or restore it any more. " +
-                    "Its saves here and its versions on the server are left as they are.",
-                    "Savepoint", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
-                if (answer == DialogResult.OK) _ = ToggleSync(game, false);
-            });
-            _menu.Items.Add(item);
+            var emulators = new ToolStripMenuItem("Emulators");
+            foreach (var c in collections) emulators.DropDownItems.Add(BuildCollectionItem(c));
+            _menu.Items.Add(emulators);
         }
 
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(new ToolStripMenuItem("Add game…", null, (_, _) => OpenGameEditor(null)) { Enabled = _agent.Config.IsConfigured });
+        _menu.Items.Add(new ToolStripMenuItem("Add emulator collection…", null, (_, _) => OpenCollectionEditor(null)) { Enabled = _agent.Config.IsConfigured });
         _menu.Items.Add("Open web UI", null, (_, _) => OpenWeb(null));
         _menu.Items.Add("Settings…", null, (_, _) => OpenSettings());
         var pause = new ToolStripMenuItem("Pause sync") { Checked = _agent.Config.Paused, CheckOnClick = true };
@@ -175,6 +145,143 @@ public sealed class TrayContext : ApplicationContext
         }
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add("Quit", null, (_, _) => Quit());
+    }
+
+    private ToolStripMenuItem BuildGameItem(Game game, bool inCollection)
+    {
+        var problem = game.SyncEnabled ? _agent.SetupProblem(game) : null;
+        if (!game.SyncEnabled || problem is not null)
+        {
+            // Listed but inert: off for this PC, or a path variable isn't set here.
+            var off = new ToolStripMenuItem(game.Name + "  (not on this PC)") { ForeColor = SystemColors.GrayText };
+            off.DropDownItems.Add(new ToolStripMenuItem(problem ?? "Not synced on this PC") { Enabled = false });
+            if (problem is not null) off.DropDownItems.Add("Set path variables in Settings…", null, (_, _) => OpenSettings());
+            else off.DropDownItems.Add("Sync on this PC", null, (_, _) => _ = ToggleSync(game, true));
+            off.DropDownItems.Add("Open in web UI", null, (_, _) => OpenWeb(game.Id));
+            if (!inCollection)
+            {
+                off.DropDownItems.Add(new ToolStripSeparator());
+                off.DropDownItems.Add("Edit game…", null, (_, _) => OpenGameEditor(game));
+            }
+            return off;
+        }
+
+        var conflict = _agent.ConflictFor(game.Id);
+        var running = _agent.IsRunning(game);
+        var label = game.Name + (conflict is not null ? "  ⚠" : running ? "  ▶" : "");
+        var item = new ToolStripMenuItem(label);
+        if (conflict is not null)
+        {
+            item.DropDownItems.Add(new ToolStripMenuItem("Conflict: both PCs changed this save") { Enabled = false });
+            item.DropDownItems.Add("Keep this PC's save", null, (_, _) => _ = RunWithFeedback(game, _agent.ResolveConflictAsync(game, ConflictChoice.KeepLocal)));
+            item.DropDownItems.Add("Take the server's save", null, (_, _) => _ = RunWithFeedback(game, _agent.ResolveConflictAsync(game, ConflictChoice.TakeServer)));
+            item.DropDownItems.Add("Decide in web UI", null, (_, _) => OpenWeb(game.Id));
+            item.DropDownItems.Add(new ToolStripSeparator());
+        }
+        item.DropDownItems.Add("Back up now", null, (_, _) => _ = RunWithFeedback(game, _agent.BackUpNowAsync(game)));
+        var restore = new ToolStripMenuItem("Restore latest", null, (_, _) => ConfirmRestore(game)) { Enabled = !running };
+        if (running) restore.ToolTipText = "Close the game first";
+        item.DropDownItems.Add(restore);
+        item.DropDownItems.Add("Open in web UI", null, (_, _) => OpenWeb(game.Id));
+        item.DropDownItems.Add(inCollection ? "Open game folder" : "Open save folder", null, (_, _) => OpenSaveFolder(game));
+        item.DropDownItems.Add(new ToolStripSeparator());
+        if (!inCollection) item.DropDownItems.Add("Edit game…", null, (_, _) => OpenGameEditor(game));
+        item.DropDownItems.Add("Stop syncing on this PC", null, (_, _) =>
+        {
+            var answer = MessageBox.Show(
+                $"Stop syncing {game.Name} on this PC?\n\nThis PC won't back it up or restore it any more. " +
+                "Its files here and its versions on the server are left as they are.",
+                "Savepoint", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            if (answer == DialogResult.OK) _ = ToggleSync(game, false);
+        });
+        return item;
+    }
+
+    private ToolStripMenuItem BuildCollectionItem(Collection c)
+    {
+        var games = _agent.GamesIn(c);
+        var item = new ToolStripMenuItem($"{c.Name}  ({games.Count})");
+        var (folder, problem) = _agent.CollectionFolder(c);
+
+        if (!c.SyncEnabled)
+        {
+            item.ForeColor = SystemColors.GrayText;
+            item.DropDownItems.Add(new ToolStripMenuItem("Not synced on this PC") { Enabled = false });
+            item.DropDownItems.Add("Sync on this PC", null, (_, _) => _ = ToggleCollectionSync(c, true));
+        }
+        else if (problem is not null)
+        {
+            item.ForeColor = SystemColors.GrayText;
+            item.DropDownItems.Add(new ToolStripMenuItem(problem) { Enabled = false });
+            item.DropDownItems.Add("Set path variables in Settings…", null, (_, _) => OpenSettings());
+        }
+        else
+        {
+            item.DropDownItems.Add(new ToolStripMenuItem("Folder: " + folder) { Enabled = false });
+            item.DropDownItems.Add("Back up changed games now", null, (_, _) => _ = _agent.BackUpCollectionAsync(c));
+            item.DropDownItems.Add("Scan for new games", null, (_, _) => _ = ScanCollectionAsync(c));
+            item.DropDownItems.Add("Open folder", null, (_, _) =>
+            {
+                if (Directory.Exists(folder)) OpenPath(folder!);
+                else MessageBox.Show($"The folder doesn't exist yet:\n{folder}", c.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            });
+        }
+        item.DropDownItems.Add("Open in web UI", null, (_, _) => OpenWebPath($"/collections/{c.Id}"));
+        item.DropDownItems.Add("Edit collection…", null, (_, _) => OpenCollectionEditor(c));
+        if (c.SyncEnabled)
+        {
+            item.DropDownItems.Add("Stop syncing on this PC", null, (_, _) =>
+            {
+                var answer = MessageBox.Show(
+                    $"Stop syncing the {c.Name} collection on this PC?\n\nNo game in it will be backed up or restored here. " +
+                    "Files here and versions on the server are left as they are.",
+                    "Savepoint", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+                if (answer == DialogResult.OK) _ = ToggleCollectionSync(c, false);
+            });
+        }
+        if (c.SyncEnabled && problem is null && games.Count > 0)
+        {
+            item.DropDownItems.Add(new ToolStripSeparator());
+            foreach (var g in games) item.DropDownItems.Add(BuildGameItem(g, inCollection: true));
+        }
+        return item;
+    }
+
+    private async Task ScanCollectionAsync(Collection c)
+    {
+        var added = await _agent.DiscoverAsync(c.Id);
+        OnUi(() => _tray.ShowBalloonTip(4000, c.Name,
+            added == 0 ? "No new game folders found." : $"Added {added} game{(added == 1 ? "" : "s")}; backing them up now.",
+            ToolTipIcon.Info));
+    }
+
+    private async Task ToggleCollectionSync(Collection c, bool enabled)
+    {
+        try
+        {
+            await _agent.SetCollectionSyncEnabledAsync(c, enabled);
+            OnUi(() => _tray.ShowBalloonTip(4000, c.Name,
+                enabled ? "Now syncing on this PC." : "No longer syncing on this PC.", ToolTipIcon.Info));
+        }
+        catch (Exception ex) when (ex is ApiException or ServerUnreachableException or InvalidOperationException)
+        {
+            OnUi(() => _tray.ShowBalloonTip(5000, c.Name, "Couldn't change sync: " + ex.Message, ToolTipIcon.Error));
+        }
+    }
+
+    private void OpenCollectionEditor(Collection? c)
+    {
+        if (FocusOpenDialog()) return;
+        using var form = new CollectionEditForm(_agent, c);
+        _openDialog = form;
+        try { form.ShowDialog(); }
+        finally { _openDialog = null; }
+    }
+
+    private void OpenWebPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(_agent.ServerUrl)) { OpenSettings(); return; }
+        OpenPath(SavepointApi.NormalizeServerUrl(_agent.ServerUrl).TrimEnd('/') + path);
     }
 
     private async Task ToggleSync(Game game, bool enabled)

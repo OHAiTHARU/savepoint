@@ -73,6 +73,7 @@ public sealed class Notifier
             NotificationKind.ConflictResolved => $"{n.GameName}: conflict resolved",
             NotificationKind.Queued => $"{n.GameName}: backup queued",
             NotificationKind.QueueFlushed => "Savepoint: back online",
+            NotificationKind.FilesSkipped => $"{n.GameName}: file too large to back up",
             NotificationKind.Error => string.IsNullOrEmpty(n.GameId) ? "Savepoint" : $"{n.GameName}: sync problem",
             _ => n.GameName,
         };
@@ -105,7 +106,8 @@ public sealed class Notifier
             }
         }
 
-        var icon = n.Kind is NotificationKind.Error or NotificationKind.ConflictNeedsDecision ? ToolTipIcon.Warning : ToolTipIcon.Info;
+        var icon = n.Kind is NotificationKind.Error or NotificationKind.ConflictNeedsDecision or NotificationKind.FilesSkipped
+            ? ToolTipIcon.Warning : ToolTipIcon.Info;
         _tray.ShowBalloonTip(5000, title, n.Message, icon);
     }
 

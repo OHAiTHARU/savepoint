@@ -1,4 +1,5 @@
 using Savepoint.Core.Api;
+using Savepoint.Core.Paths;
 using Savepoint.Core.Sync;
 
 namespace Savepoint.Core.Tests;
@@ -80,6 +81,47 @@ public class EndToEndTests
         Assert.Equal(SyncOutcome.Failed, refused.Outcome);
         Assert.Contains("sync on this machine", refused.Message);
         Assert.True((await apiB.SetSyncEnabledAsync(game.Id, true)).SyncEnabled);
+
+        // ---- Emulator collection: one folder per game, ROM next to its saves, and each
+        // PC keeps the ROM folder somewhere else (%GBAROM%).
+        var coll = await apiA.CreateCollectionAsync(new CollectionInput
+        {
+            Name = "GBA " + Guid.NewGuid().ToString("N")[..6],
+            RootTemplate = "%GBAROM%",
+            ExeNames = new() { "mGBA.exe" },
+            SyncMode = SyncModes.Auto,
+        });
+        var pcRoms = PathTemplate.Resolve("%GBAROM%", pc.Paths);
+        var emerald = Path.Combine(pcRoms, "Pokemon Emerald");
+        Directory.CreateDirectory(emerald);
+        File.WriteAllBytes(Path.Combine(emerald, "Pokemon Emerald.gba"), new byte[200_000]);
+        File.WriteAllText(Path.Combine(emerald, "Pokemon Emerald.sav"), "8 badges");
+        File.WriteAllText(Path.Combine(emerald, "Pokemon Emerald.ss1"), "state");
+
+        foreach (var folder in CollectionFolders.List(pcRoms))
+            await apiA.EnsureCollectionGameAsync(coll.Id, folder);
+        var child = (await apiA.GetGamesAsync()).Single(g => g.CollectionId == coll.Id);
+        Assert.Equal("Pokemon Emerald", child.Name);
+        Assert.Equal(@"%GBAROM%\Pokemon Emerald", child.Roots.Single().PathTemplate);
+        Assert.True(child.MaxFileSize > 0);
+        Assert.Equal(SyncOutcome.Pushed, (await pc.Engine.PushAsync(child, VersionTypes.Session)).Outcome);
+
+        // The laptop has never seen this game: its pull creates the folder under its own %GBAROM%.
+        var laptopChild = (await apiB.GetGamesAsync()).Single(g => g.Id == child.Id);
+        var many = await laptop.Engine.SyncManyAsync(new[] { laptopChild }, VersionTypes.Offline);
+        Assert.Equal(SyncOutcome.Restored, many.Single().Result.Outcome);
+        var laptopEmerald = Path.Combine(PathTemplate.Resolve("%GBAROM%", laptop.Paths), "Pokemon Emerald");
+        Assert.Equal("8 badges", File.ReadAllText(Path.Combine(laptopEmerald, "Pokemon Emerald.sav")));
+        Assert.Equal(200_000, new FileInfo(Path.Combine(laptopEmerald, "Pokemon Emerald.gba")).Length);
+
+        // Laptop saves; only the changed save is new on the server, the ROM isn't re-uploaded.
+        File.WriteAllText(Path.Combine(laptopEmerald, "Pokemon Emerald.sav"), "champion");
+        var hashes = Directory.GetFiles(laptopEmerald).Select(f => Hashing.Sha256File(f)).ToList();
+        Assert.Single(await apiB.CheckBlobsAsync(hashes));
+        Assert.Equal(SyncOutcome.Pushed, (await laptop.Engine.PushAsync(laptopChild, VersionTypes.Session)).Outcome);
+        var pcRun = await pc.Engine.SyncManyAsync(new[] { child }, VersionTypes.Checkpoint);
+        Assert.Equal(SyncOutcome.Restored, pcRun.Single().Result.Outcome);
+        Assert.Equal("champion", File.ReadAllText(Path.Combine(emerald, "Pokemon Emerald.sav")));
 
         // Second heads poll with nothing changed is served from the ETag cache.
         var heads1 = await apiB.GetHeadsAsync();

@@ -22,6 +22,8 @@ public sealed class AgentConfig
     public bool Paused { get; set; }
     /// <summary>Check GitHub for a newer Savepoint at startup and daily.</summary>
     public bool CheckForUpdates { get; set; } = true;
+    /// <summary>This PC's own path variables, e.g. GBAROM → D:\Emulation\GBA\ROMS.</summary>
+    public Dictionary<string, string> PathVariables { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(ServerUrl) && !string.IsNullOrWhiteSpace(ApiKey);
 }

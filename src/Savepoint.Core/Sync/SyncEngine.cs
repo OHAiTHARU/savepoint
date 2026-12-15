@@ -36,6 +36,7 @@ public sealed class SyncEngine
     private readonly Scanner _scanner;
     private readonly SnapshotManager _snapshots;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
+    private readonly ConcurrentDictionary<string, string> _skippedNotified = new();
     private int _active;
 
     public SyncEngine(ISavepointApi api, StateStore state, IPathEnvironment paths, Func<Game, bool> isGameRunning,
@@ -75,8 +76,9 @@ public sealed class SyncEngine
         var roots = ResolveRoots(game);
         var st = _state.GetGameState(game.Id);
         var cache = MergeCaches(st.LastScan, st.LastSyncedManifest);
-        var manifest = _scanner.Scan(roots.Values, new ExcludeMatcher(game.Excludes), cache, ct);
+        var manifest = _scanner.Scan(roots.Values, new FileFilter(game.Includes, game.Excludes), cache, game.MaxFileSize, ct);
         _state.SetLastScan(game.Id, manifest, DateTimeOffset.UtcNow);
+        NotifySkippedIfChanged(game, manifest);
         return manifest;
     }
 
@@ -140,6 +142,34 @@ public sealed class SyncEngine
             Notify(NotificationKind.ConflictResolved, game, "Took the server's save. This PC's save is kept as a version.");
             return SyncResult.Of(SyncOutcome.ConflictResolvedServer, "Took server save", head);
         });
+
+    /// <summary>
+    /// Sync many games with one /heads request: games whose server head moved (or that have
+    /// a pending conflict) get a pull check; the rest get a push, which costs nothing when
+    /// their files haven't changed. Used at startup, after an emulator shared by a whole
+    /// collection exits, and for periodic rescans.
+    /// </summary>
+    public async Task<IReadOnlyList<(Game Game, SyncResult Result)>> SyncManyAsync(
+        IReadOnlyList<Game> games, string pushType, CancellationToken ct = default)
+    {
+        IReadOnlyDictionary<string, HeadInfo>? heads = null;
+        try { heads = await _api.GetHeadsAsync(ct); }
+        catch (ServerUnreachableException) { /* pushes below queue themselves */ }
+
+        var results = new List<(Game, SyncResult)>();
+        foreach (var game in games)
+        {
+            ct.ThrowIfCancellationRequested();
+            var st = _state.GetGameState(game.Id);
+            var needsPull = heads is not null && (st.Conflict is not null ||
+                (heads.TryGetValue(game.Id, out var h) && h.VersionId != st.LastSyncedVersionId));
+            var result = needsPull
+                ? await PullCheckAsync(game, ct)
+                : await PushAsync(game, pushType, ct);
+            results.Add((game, result));
+        }
+        return results;
+    }
 
     /// <summary>Retry queued pushes whose backoff has elapsed.</summary>
     public async Task<int> FlushPendingAsync(IReadOnlyCollection<Game> games, CancellationToken ct = default)
@@ -399,7 +429,10 @@ public sealed class SyncEngine
     {
         var roots = ResolveRoots(game);
         await UploadBlobsAsync(roots, L, (await _api.CheckBlobsAsync(L.Entries.Select(e => e.Hash), ct)).ToHashSet(), ct);
-        var request = new CreateVersionRequest(parent, type, makeHead, DateTimeOffset.Now, L.ToDtos());
+        var skipped = L.Skipped.Count == 0
+            ? null
+            : L.Skipped.Select(s => new SkippedFileDto(s.Path, s.Size, s.Reason)).ToList();
+        var request = new CreateVersionRequest(parent, type, makeHead, DateTimeOffset.Now, L.ToDtos(), skipped);
         try
         {
             return await _api.CreateVersionAsync(game.Id, request, ct);
@@ -579,6 +612,21 @@ public sealed class SyncEngine
             return doc.RootElement.TryGetProperty("type", out var t) ? t.GetString() ?? VersionTypes.Offline : VersionTypes.Offline;
         }
         catch (JsonException) { return VersionTypes.Offline; }
+    }
+
+    /// <summary>Tell the user once whenever the set of too-large files for a game changes.</summary>
+    private void NotifySkippedIfChanged(Game game, Manifest scan)
+    {
+        var signature = string.Join("|", scan.Skipped.Select(s => s.Path));
+        var previous = _skippedNotified.GetValueOrDefault(game.Id, "");
+        if (signature == previous) return;
+        _skippedNotified[game.Id] = signature;
+        if (scan.Skipped.Count == 0) return;
+        var limitMb = (game.MaxFileSize ?? 0) / (1024 * 1024);
+        var first = scan.Skipped[0];
+        var more = scan.Skipped.Count > 1 ? $" and {scan.Skipped.Count - 1} more" : "";
+        Notify(NotificationKind.FilesSkipped, game,
+            $"{Path.GetFileName(first.Path)} ({first.Size / (1024 * 1024)} MB){more} is over the {limitMb} MB limit and isn't backed up. It's left untouched on this PC.");
     }
 
     private void Notify(NotificationKind kind, Game game, string message)

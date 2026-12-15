@@ -17,6 +17,13 @@ public interface ISavepointApi
     Task<Game> SetRootOverrideAsync(string gameId, string alias, string? pathTemplate, CancellationToken ct = default);
     /// <summary>Turn syncing a game on or off for this machine.</summary>
     Task<Game> SetSyncEnabledAsync(string gameId, bool enabled, CancellationToken ct = default);
+    Task<IReadOnlyList<Collection>> GetCollectionsAsync(CancellationToken ct = default);
+    Task<Collection> CreateCollectionAsync(CollectionInput input, CancellationToken ct = default);
+    Task<Collection> UpdateCollectionAsync(string collectionId, CollectionInput input, CancellationToken ct = default);
+    Task<Collection> SetCollectionSyncEnabledAsync(string collectionId, bool enabled, CancellationToken ct = default);
+    /// <summary>The game for a collection subfolder, created if new. A game deleted in the
+    /// web UI comes back with DeletedAt set and must not be synced.</summary>
+    Task<Game> EnsureCollectionGameAsync(string collectionId, string folder, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, HeadInfo>> GetHeadsAsync(CancellationToken ct = default);
     Task<IReadOnlyList<string>> CheckBlobsAsync(IEnumerable<string> hashes, CancellationToken ct = default);
     Task UploadBlobAsync(string hash, string filePath, CancellationToken ct = default);
@@ -102,6 +109,44 @@ public sealed class SavepointApi : ISavepointApi, IDisposable
     public Task<Game> SetSyncEnabledAsync(string gameId, bool enabled, CancellationToken ct = default)
         => SendJsonAsync<Game>(HttpMethod.Put, $"games/{Uri.EscapeDataString(gameId)}/sync", new { enabled }, ct);
 
+    // ------------------------------------------------------------------ collections
+
+    public async Task<IReadOnlyList<Collection>> GetCollectionsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            return (await SendJsonAsync<CollectionsEnvelope>(HttpMethod.Get, "collections", null, ct)).Collections;
+        }
+        catch (ApiException ex) when (ex.Status == HttpStatusCode.NotFound && ex.Code == "not_found")
+        {
+            return Array.Empty<Collection>(); // older server without collections
+        }
+    }
+
+    public Task<Collection> CreateCollectionAsync(CollectionInput input, CancellationToken ct = default)
+        => SendJsonAsync<Collection>(HttpMethod.Post, "collections", CollectionBody(input), ct);
+
+    public Task<Collection> UpdateCollectionAsync(string collectionId, CollectionInput input, CancellationToken ct = default)
+        => SendJsonAsync<Collection>(HttpMethod.Patch, $"collections/{Uri.EscapeDataString(collectionId)}", CollectionBody(input), ct);
+
+    public Task<Collection> SetCollectionSyncEnabledAsync(string collectionId, bool enabled, CancellationToken ct = default)
+        => SendJsonAsync<Collection>(HttpMethod.Put, $"collections/{Uri.EscapeDataString(collectionId)}/sync", new { enabled }, ct);
+
+    public Task<Game> EnsureCollectionGameAsync(string collectionId, string folder, CancellationToken ct = default)
+        => SendJsonAsync<Game>(HttpMethod.Post, $"collections/{Uri.EscapeDataString(collectionId)}/games", new { folder }, ct);
+
+    private static Dictionary<string, object?> CollectionBody(CollectionInput input)
+    {
+        var d = new Dictionary<string, object?>();
+        if (input.Name is not null) d["name"] = input.Name;
+        if (input.RootTemplate is not null) d["root_template"] = input.RootTemplate;
+        if (input.Includes is not null) d["includes"] = input.Includes;
+        if (input.Excludes is not null) d["excludes"] = input.Excludes;
+        if (input.ExeNames is not null) d["exe_names"] = input.ExeNames;
+        if (input.SyncMode is not null) d["sync_mode"] = input.SyncMode;
+        return d;
+    }
+
     // ------------------------------------------------------------------ heads
 
     public async Task<IReadOnlyDictionary<string, HeadInfo>> GetHeadsAsync(CancellationToken ct = default)
@@ -176,6 +221,7 @@ public sealed class SavepointApi : ISavepointApi, IDisposable
     // ------------------------------------------------------------------ plumbing
 
     private sealed record GamesEnvelope(List<Game> Games);
+    private sealed record CollectionsEnvelope(List<Collection> Collections);
     private sealed record MissingEnvelope(List<string> Missing);
 
     private static Dictionary<string, object?> WithoutNulls(GameInput input)
@@ -185,6 +231,7 @@ public sealed class SavepointApi : ISavepointApi, IDisposable
         if (input.Roots is not null) d["roots"] = input.Roots.Select(r => new { alias = r.Alias, path_template = r.PathTemplate });
         if (input.ExeNames is not null) d["exe_names"] = input.ExeNames;
         if (input.Excludes is not null) d["excludes"] = input.Excludes;
+        if (input.Includes is not null) d["includes"] = input.Includes;
         if (input.SyncMode is not null) d["sync_mode"] = input.SyncMode;
         return d;
     }

@@ -37,9 +37,21 @@ public sealed class Scanner
     /// <paramref name="cache"/> entry reuse its hash instead of being re-read.
     /// </summary>
     public Manifest Scan(IEnumerable<ResolvedRoot> roots, ExcludeMatcher excludes, Manifest? cache = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        Scan(roots, (alias, rel) => !excludes.IsExcluded(alias, rel), cache, null, ct);
+
+    /// <param name="filter">Which files belong to the game (includes/excludes).</param>
+    /// <param name="maxFileSize">Files bigger than this (bytes) are listed in
+    /// <see cref="Manifest.Skipped"/> instead of being hashed; null for no limit.</param>
+    public Manifest Scan(IEnumerable<ResolvedRoot> roots, FileFilter filter, Manifest? cache, long? maxFileSize,
+        CancellationToken ct = default) =>
+        Scan(roots, filter.IsSynced, cache, maxFileSize, ct);
+
+    private Manifest Scan(IEnumerable<ResolvedRoot> roots, Func<string, string, bool> include, Manifest? cache,
+        long? maxFileSize, CancellationToken ct)
     {
         var entries = new List<ManifestEntry>();
+        var skipped = new List<SkippedFile>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var root in roots)
         {
@@ -47,14 +59,25 @@ public sealed class Scanner
             foreach (var file in EnumerateFiles(root.Directory, ct))
             {
                 var rel = Path.GetRelativePath(root.Directory, file).Replace(Path.DirectorySeparatorChar, '/');
-                if (excludes.IsExcluded(root.Alias, rel)) continue;
+                if (!include(root.Alias, rel)) continue;
                 var path = root.Alias + "/" + rel;
                 if (!seen.Add(path)) continue;
+                if (maxFileSize is > 0)
+                {
+                    long size;
+                    try { size = new FileInfo(file).Length; }
+                    catch (IOException) { continue; }
+                    if (size > maxFileSize)
+                    {
+                        skipped.Add(new SkippedFile(path, size));
+                        continue;
+                    }
+                }
                 var entry = ScanFile(file, path, cache?.Get(path), ct);
                 if (entry is not null) entries.Add(entry);
             }
         }
-        return new Manifest(entries);
+        return new Manifest(entries, skipped);
     }
 
     private ManifestEntry? ScanFile(string file, string path, ManifestEntry? cached, CancellationToken ct)

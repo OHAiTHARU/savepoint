@@ -55,9 +55,20 @@ public sealed record Game
     public List<GameRoot> Roots { get; init; } = new();
     public List<string> ExeNames { get; init; } = new();
     public List<string> Excludes { get; init; } = new();
+    /// <summary>Only files matching one of these globs are synced; empty means all.</summary>
+    public List<string> Includes { get; init; } = new();
     public string SyncMode { get; init; } = SyncModes.Auto;
     public RetentionPolicy? Retention { get; init; }
     public string? HeadVersionId { get; init; }
+
+    /// <summary>Set for games that belong to a collection.</summary>
+    public string? CollectionId { get; init; }
+    public string? CollectionFolder { get; init; }
+
+    /// <summary>Files larger than this (bytes) are skipped; null means no limit.</summary>
+    public long? MaxFileSize { get; init; }
+
+    public DateTimeOffset? DeletedAt { get; init; }
     public DateTimeOffset? UpdatedAt { get; init; }
 
     /// <summary>Machine ids this game syncs on, or null for all machines.</summary>
@@ -78,8 +89,38 @@ public sealed record GameInput
     public List<RootInput>? Roots { get; init; }
     public List<string>? ExeNames { get; init; }
     public List<string>? Excludes { get; init; }
+    public List<string>? Includes { get; init; }
     public string? SyncMode { get; init; }
 }
+
+/// <summary>A folder whose subfolders are each a game (e.g. one folder per ROM).</summary>
+public sealed record Collection
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string RootTemplate { get; init; } = "";
+    public List<string> Includes { get; init; } = new();
+    public List<string> Excludes { get; init; } = new();
+    public List<string> ExeNames { get; init; } = new();
+    public string SyncMode { get; init; } = SyncModes.Auto;
+    public List<string>? SyncMachines { get; init; }
+    public bool SyncEnabled { get; init; } = true;
+    public int GameCount { get; init; }
+    public long? MaxFileSize { get; init; }
+}
+
+/// <summary>Body for POST /collections and PATCH /collections/{id}.</summary>
+public sealed record CollectionInput
+{
+    public string? Name { get; init; }
+    public string? RootTemplate { get; init; }
+    public List<string>? Includes { get; init; }
+    public List<string>? Excludes { get; init; }
+    public List<string>? ExeNames { get; init; }
+    public string? SyncMode { get; init; }
+}
+
+public sealed record SkippedFileDto(string Path, long Size, string Reason = "too_large");
 
 public sealed record RootInput(string Alias, string PathTemplate);
 
@@ -102,6 +143,8 @@ public sealed record VersionInfo
     public long TotalSize { get; init; }
     public DateTimeOffset? LatestMtime { get; init; }
     public List<string> Tags { get; init; } = new();
+    /// <summary>Files the uploading machine left out (e.g. over the size limit).</summary>
+    public List<SkippedFileDto> Skipped { get; init; } = new();
     public string? Note { get; init; }
     public bool Pinned { get; init; }
     public bool IsHead { get; init; }
@@ -114,7 +157,9 @@ public sealed record CreateVersionRequest(
     string Type,
     bool MakeHead,
     DateTimeOffset ClientCreatedAt,
-    List<FileEntryDto> Files);
+    List<FileEntryDto> Files,
+    // Left out when empty so older servers (which reject unknown fields) still accept pushes.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<SkippedFileDto>? Skipped = null);
 
 internal sealed record ErrorEnvelope(ErrorBody? Error);
 

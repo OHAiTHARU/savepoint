@@ -37,7 +37,7 @@ This document is the shared spec. The **API contract** section is the boundary b
 
 ## 2. Core concepts
 
-**Game.** A named entry with one or more save roots, the exe name(s) to watch, exclude patterns, sync mode, retention policy and the machines it syncs on (all machines by default). Games are defined on the server, which is the master copy, and all machines see the same list; a machine ignores games that aren't set to sync on it.
+**Game.** A named entry with one or more save roots, the exe name(s) to watch, include and exclude patterns, sync mode, retention policy and the machines it syncs on (all machines by default). Games are defined on the server, which is the master copy, and all machines see the same list; a machine ignores games that aren't set to sync on it.
 
 **Save root.** A folder holding saves for a game. Each root has an alias (e.g. `saves`, `config`) and a path template. Templates use variables, and each machine can override a root's path.
 
@@ -54,6 +54,18 @@ Supported path variables:
 | `%PUBLIC%` | `C:\Users\Public` |
 
 Absolute paths are also allowed.
+
+**Path variables (per machine).** Each machine can define its own variables in the Agent's Settings, e.g. `GBAROM` = `D:\Emulation\GBA\ROMS`. Templates use them like the built-ins (`%GBAROM%\…`). Templates stay the same on every machine, and each machine points the variable at its own folder. Names are letters, digits and `_` (not starting with a digit) and can't shadow a built-in. A machine that doesn't define a variable a game uses treats that game as "not set up on this PC": it doesn't sync it and shows why, rather than reporting errors. Variables live only on the machine; the server stores the template text.
+
+**Includes and excludes.** Globs matched against each file's path relative to its root, and against `<alias>/<relative path>`. When a game has includes, only matching files are synced. Excluded files never are. Restores only write or delete synced files, so anything else in the folder, such as a ROM when the includes are `*.sav`, is never touched.
+
+**Collection.** A folder whose subfolders are each a game, e.g. `%GBAROM%\<game>\` holding a ROM and its saves:
+- Each subfolder is an ordinary game with one root, alias `folder`, at `<collection root>\<subfolder>`. It has its own versions, head, conflicts and rollback.
+- The collection's settings (includes, excludes, exe names, sync mode, machines) are copied onto its games and kept in step when the collection changes. Retention can still be set per game.
+- Machines create a game for each new subfolder they find (`POST /collections/{id}/games`), so a folder added on one PC arrives on the others, ROM and saves included.
+- A game deleted in the web UI is never re-added.
+
+**Size limit.** A server-wide maximum file size (default 95 MB, under Cloudflare's 100 MB request limit; editable in Settings; none = no limit), sent to clients in each game object. Bigger files are left out of versions, listed on the version as skipped, and never touched by restores.
 
 **Manifest.** A list of `{path, hash, size, mtime}`. Each `path` is `<root alias>/<relative path>` with forward slashes, and `hash` is the SHA-256 of the raw file content.
 
@@ -165,6 +177,10 @@ Game object:
   "head_version_id": "…",
   "sync_machines": null,
   "sync_enabled": true,
+  "includes": [],
+  "collection_id": null,
+  "collection_folder": null,
+  "max_file_size": 99614720,
   "created_at": "…",
   "updated_at": "…",
   "deleted_at": null
@@ -177,6 +193,21 @@ Game object:
 - `PATCH` with `roots` replaces the whole list. Overrides for removed aliases are deleted.
 - `sync_machines` is `null` to sync on every machine, including ones added later, or a list of machine ids to sync only on those. It can be set with `POST`/`PATCH`; unknown ids return `400 unknown_machine`.
 - `sync_enabled` says whether the game syncs on the calling machine (always `true` for the web UI). Machines still see games with `sync_enabled: false`, so their app can offer to turn sync on, but they don't back them up or restore them, and the server refuses their uploads with `403 sync_disabled`.
+
+- Games in a collection have `collection_id` and `collection_folder` set. Changing their collection-managed fields (`name`, `roots`, `includes`, `excludes`, `exe_names`, `sync_mode`, `sync_machines`) returns `409 managed_by_collection`; change the collection instead. `retention` stays per game.
+- `max_file_size` is the server-wide limit in bytes (`null` = none). Clients skip bigger files.
+
+### Collections
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/collections` | Returns `{collections: [...]}`. Each has `id, name, root_template, includes, excludes, exe_names, sync_mode, sync_machines, sync_enabled, game_count, max_file_size`. |
+| `POST` | `/collections` | Create. Body: `{name, root_template, includes?, excludes?, exe_names?, sync_mode?, sync_machines?}`. |
+| `GET` | `/collections/{id}` | |
+| `PATCH` | `/collections/{id}` | Changes are copied onto every game in the collection. Changing `sync_machines` replaces per-game machine choices. Other edits keep them. |
+| `DELETE` | `/collections/{id}` | Soft delete, along with its games; restore or purge from the web UI. |
+| `POST` | `/collections/{id}/games` | Body: `{folder}`. Returns the game for that subfolder: `201` if created, `200` if it existed (matched case-insensitively). A game deleted in the web UI comes back with `deleted_at` set; clients must not sync it or ask again. Folder names can't contain `\ / : * ? " < > \|`, end in a dot, or start or end with a space. Returns `403 sync_disabled` for machines the collection is off for. |
+| `PUT` | `/collections/{id}/sync` | Body: `{enabled}`. Turns the collection (and all its games) on or off for the calling machine, or for `?machine_id=` from the web UI. |
 
 ### Heads (polling)
 
@@ -220,6 +251,7 @@ Game object:
 - `parent_version_id` is the version the client last synced. It is null for the first version.
 - `type` is one of `session`, `checkpoint`, `manual`, `offline`, `pre_restore`. Only `/promote` creates `promoted`.
 - `mtime` and `client_created_at` must include a UTC offset (see "Time and clocks").
+- `skipped` (optional, only sent when non-empty): `[{path, size, reason}]` for files the client deliberately left out, currently `reason: "too_large"`. It's shown in the web UI, copied by promote, and returned on version objects.
 - Paths are `<root alias>/<relative path>` with forward slashes. The alias must be one of the game's roots. Empty, `.` and `..` segments are rejected, as are paths that differ only by case.
 - Returns `201` with the new version, or:
   - `200` with the existing head and `"unchanged": true` if the manifest has the same paths and hashes as head's (mtimes alone don't count as a change). This is checked first.
@@ -281,14 +313,17 @@ Server-rendered Jinja2 templates with htmx, so there is no frontend build step. 
 ### Data model
 
 ```
-games(id, name, exe_names_json, excludes_json, sync_mode, retention_json, head_version_id,
-      sync_machines_json, created_at, updated_at, deleted_at)
+games(id, name, exe_names_json, excludes_json, includes_json, sync_mode, retention_json,
+      head_version_id, sync_machines_json, collection_id, collection_folder,
+      created_at, updated_at, deleted_at)
+collections(id, name, root_template, includes_json, excludes_json, exe_names_json, sync_mode,
+            sync_machines_json, created_at, updated_at, deleted_at)
 game_roots(game_id, alias, path_template)
 root_overrides(game_id, alias, machine_id, path_template)
 machines(id, name, api_key_hash, created_at, last_seen_at, revoked_at,
          clock_skew_ms, clock_checked_at)
 versions(id, game_id, parent_version_id, source_version_id, type, machine_id, created_at,
-         client_created_at, file_count, total_size, latest_mtime, note, pinned)
+         client_created_at, file_count, total_size, latest_mtime, skipped_json, note, pinned)
 version_files(version_id, path, blob_hash, size, mtime)
 version_tags(version_id, tag)
 blobs(hash, size, stored_size, created_at)
@@ -403,7 +438,7 @@ The Agent also keeps the last 3 pre-restore snapshots per game as zips in `%LOCA
 
 ### Scanning
 
-- The Agent walks each resolved root, applying excludes (glob).
+- The Agent walks each resolved root, keeping files that match the includes (if any) and not the excludes (globs). Files over the server's size limit are recorded as skipped instead of being hashed or uploaded, and the user is told once when the set of skipped files changes.
 - For each file it records the size and mtime. It only re-hashes a file if those differ from the cached manifest entry.
 - Files open with exclusive locks are retried with backoff. If a file is still locked, the scan is aborted and retried later rather than uploading a partial manifest.
 
@@ -411,11 +446,12 @@ The Agent also keeps the last 3 pre-restore snapshots per game as zips in `%LOCA
 
 | Trigger | Action |
 |---|---|
-| Agent startup | Pull check for all games |
+| Agent startup | Find new collection folders, then sync every game in bulk: one `/heads` request, a pull check for games whose head moved, and a push (type `offline`) for the rest, which costs nothing when unchanged |
 | `/heads` poll shows a changed head | Pull check for that game |
-| Game exe exits | Push, type `session` |
+| Game exe exits | Push, type `session`, then a pull check. For an emulator shared by a collection, bulk-sync that collection's games once (type `session`) |
 | File watcher quiet for N min (default 3, configurable) | Push, type `checkpoint` |
-| Periodic rescan every 15 min | Push, type `checkpoint`. Catches events the watcher missed, since FileSystemWatcher can overflow. |
+| Periodic rescan every 15 min | Find new collection folders, then bulk sync, type `checkpoint`. Catches events the watcher missed, since FileSystemWatcher can overflow. |
+| New subfolder appears in a collection folder | Create its game, then back it up |
 | Tray "Back up now" | Push, type `manual` |
 | Tray "Restore latest" | Pull, forced |
 | Playnite pre-launch | Pull, blocking with a timeout (default 30 s) |
@@ -474,7 +510,9 @@ Definitions:
 - **Tray menu:**
   - status summary
   - per-game submenu: Back up now, Restore latest, Open in web UI
+  - **Emulators** → one submenu per collection: its folder on this PC (or why it's not set up), Back up changed games now, Scan for new games, Open folder, Open in web UI, Edit collection…, Stop/Start syncing on this PC, then its games
   - Add game…
+  - Add emulator collection…
   - Settings
   - Pause sync
   - Quit
@@ -489,6 +527,7 @@ Definitions:
 - **Settings:**
   - server URL
   - API key
+  - path variables (name and folder, with Browse…)
   - start with Windows
   - watcher quiet period
   - poll interval

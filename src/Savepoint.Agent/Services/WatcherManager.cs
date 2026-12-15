@@ -5,6 +5,14 @@ using Savepoint.Core.Scanning;
 
 namespace Savepoint.Agent.Services;
 
+/// <summary>One watcher for a whole collection folder: changes are routed to the game whose
+/// subfolder they're in.</summary>
+public sealed record CollectionWatch(
+    string CollectionId,
+    string Folder,
+    IReadOnlyDictionary<string, string> GameIdsByFolder,
+    FileFilter Filter);
+
 /// <summary>
 /// One FileSystemWatcher per resolved save root. Changes mark the game dirty; once the
 /// folder has been quiet for the configured period the game is reported as settled,
@@ -21,12 +29,16 @@ public sealed class WatcherManager : IDisposable
 
     public WatcherManager(ILogger log) => _log = log;
 
+    /// <summary>A subfolder with no game yet appeared in a collection (argument: collection id).</summary>
+    public event EventHandler<string>? NewCollectionFolder;
+
     public bool HasMissingRoots
     {
         get { lock (_lock) return _missingRoots.Count > 0; }
     }
 
-    public void Rebuild(IEnumerable<(Game Game, IReadOnlyDictionary<string, ResolvedRoot> Roots)> games)
+    public void Rebuild(IEnumerable<(Game Game, IReadOnlyDictionary<string, ResolvedRoot> Roots)> games,
+        IEnumerable<CollectionWatch>? collections = null)
     {
         lock (_lock)
         {
@@ -73,6 +85,41 @@ public sealed class WatcherManager : IDisposable
                     }
                 }
             }
+            foreach (var c in collections ?? Enumerable.Empty<CollectionWatch>())
+            {
+                if (!Directory.Exists(c.Folder))
+                {
+                    _missingRoots.Add(c.Folder);
+                    continue;
+                }
+                try
+                {
+                    var w = new FileSystemWatcher(c.Folder)
+                    {
+                        IncludeSubdirectories = true,
+                        InternalBufferSize = 64 * 1024,
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
+                                       NotifyFilters.LastWrite | NotifyFilters.Size,
+                    };
+                    var watch = c;
+                    FileSystemEventHandler onChange = (_, e) => OnCollectionChange(watch, e.FullPath);
+                    w.Changed += onChange;
+                    w.Created += onChange;
+                    w.Deleted += onChange;
+                    w.Renamed += (_, e) => OnCollectionChange(watch, e.FullPath);
+                    w.Error += (_, e) =>
+                    {
+                        _log.LogWarning(e.GetException(), "Watcher error for {Dir}; will rescan", watch.Folder);
+                        foreach (var id in watch.GameIdsByFolder.Values) MarkDirty(id);
+                    };
+                    w.EnableRaisingEvents = true;
+                    _watchers.Add(w);
+                }
+                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
+                {
+                    _log.LogWarning(ex, "Can't watch {Dir}", c.Folder);
+                }
+            }
             _log.LogInformation("Watching {Count} folder(s); {Missing} root folder(s) don't exist yet",
                 _watchers.Count, _missingRoots.Count);
         }
@@ -84,6 +131,22 @@ public sealed class WatcherManager : IDisposable
         var rel = Path.GetRelativePath(rootDir, fullPath).Replace(Path.DirectorySeparatorChar, '/');
         if (excludes.IsExcluded(alias, rel)) return;
         MarkDirty(gameId);
+    }
+
+    private void OnCollectionChange(CollectionWatch c, string fullPath)
+    {
+        if (fullPath.EndsWith(".savepoint-tmp", StringComparison.OrdinalIgnoreCase)) return;
+        var rel = Path.GetRelativePath(c.Folder, fullPath).Replace(Path.DirectorySeparatorChar, '/');
+        var slash = rel.IndexOf('/');
+        var folder = slash < 0 ? rel : rel[..slash];
+        if (c.GameIdsByFolder.TryGetValue(folder, out var gameId))
+        {
+            if (slash >= 0 && c.Filter.IsSynced("folder", rel[(slash + 1)..])) MarkDirty(gameId);
+        }
+        else if (slash < 0 && Directory.Exists(fullPath))
+        {
+            NewCollectionFolder?.Invoke(this, c.CollectionId);
+        }
     }
 
     public void MarkDirty(string gameId) => _dirtySince[gameId] = DateTimeOffset.UtcNow;

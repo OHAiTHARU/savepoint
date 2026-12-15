@@ -38,6 +38,7 @@ public sealed class GameEditForm : Form
     private readonly Label _preview = new() { AutoSize = true, MaximumSize = new Size(640, 0), ForeColor = SystemColors.GrayText };
     private readonly TextBox _exes = new() { Multiline = true, Width = 300, Height = 80, ScrollBars = ScrollBars.Vertical };
     private readonly TextBox _excludes = new() { Multiline = true, Width = 320, Height = 80, ScrollBars = ScrollBars.Vertical, PlaceholderText = "**/*.tmp" };
+    private readonly TextBox _includes = new() { Multiline = true, Width = 320, Height = 50, ScrollBars = ScrollBars.Vertical, PlaceholderText = "(blank = every file)" };
     private readonly RadioButton _auto = new() { Text = "Auto: restore and resolve conflicts automatically (newer wins)", AutoSize = true };
     private readonly RadioButton _manual = new() { Text = "Manual: ask me first", AutoSize = true };
     private readonly CheckBox _syncHere = new() { Text = "Sync this game on this PC", AutoSize = true, Checked = true };
@@ -72,6 +73,7 @@ public sealed class GameEditForm : Form
             }
             _exes.Text = string.Join(Environment.NewLine, game.ExeNames);
             _excludes.Text = string.Join(Environment.NewLine, game.Excludes);
+            _includes.Text = string.Join(Environment.NewLine, game.Includes);
             (game.IsAuto ? _auto : _manual).Checked = true;
             _syncHere.Checked = game.SyncEnabled;
         }
@@ -101,6 +103,8 @@ public sealed class GameEditForm : Form
         lists.Controls.Add(Caption("Excludes (globs, one per line)"), 1, 0);
         lists.Controls.Add(exeBox, 0, 1);
         lists.Controls.Add(_excludes, 1, 1);
+        lists.Controls.Add(Caption("Includes (globs; only these files sync)"), 1, 2);
+        lists.Controls.Add(_includes, 1, 3);
         layout.Controls.Add(lists);
 
         layout.Controls.Add(Caption("Sync mode"));
@@ -240,6 +244,7 @@ public sealed class GameEditForm : Form
             Roots = rows.Select(r => new RootInput(r.Alias, r.Path)).ToList(),
             ExeNames = Lines(_exes),
             Excludes = Lines(_excludes),
+            Includes = Lines(_includes),
             SyncMode = _auto.Checked ? SyncModes.Auto : SyncModes.Manual,
         };
         var overrides = rows.ToDictionary(r => r.Alias, r => r.Override.Length == 0 ? null : (string?)r.Override);

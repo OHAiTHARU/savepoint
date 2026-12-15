@@ -1,4 +1,5 @@
 using Savepoint.Agent.Services;
+using Savepoint.Core.Paths;
 using Savepoint.Core.State;
 
 namespace Savepoint.Agent.UI;
@@ -17,6 +18,16 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _quiet = new() { Minimum = 1, Maximum = 120, Width = 70 };
     private readonly NumericUpDown _poll = new() { Minimum = 15, Maximum = 3600, Increment = 15, Width = 70 };
     private readonly NumericUpDown _pullTimeout = new() { Minimum = 5, Maximum = 600, Width = 70 };
+    private readonly DataGridView _vars = new()
+    {
+        Width = 520,
+        Height = 120,
+        AllowUserToAddRows = true,
+        AllowUserToResizeRows = false,
+        RowHeadersVisible = false,
+        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+        EditMode = DataGridViewEditMode.EditOnEnter,
+    };
 
     public SettingsForm(AgentConfig config)
     {
@@ -40,6 +51,22 @@ public sealed class SettingsForm : Form
         _poll.Value = Math.Clamp(config.PollSeconds, 15, 3600);
         _pullTimeout.Value = Math.Clamp(config.PullTimeoutSeconds, 5, 600);
 
+        _vars.Columns.Add(new DataGridViewTextBoxColumn { Name = "name", HeaderText = "Variable", FillWeight = 25 });
+        _vars.Columns.Add(new DataGridViewTextBoxColumn { Name = "path", HeaderText = "Folder on this PC", FillWeight = 60 });
+        _vars.Columns.Add(new DataGridViewButtonColumn { Name = "browse", HeaderText = "", Text = "Browse…", UseColumnTextForButtonValue = true, FillWeight = 15 });
+        foreach (var (name, path) in config.PathVariables.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            _vars.Rows.Add(name.ToUpperInvariant(), path);
+        _vars.CellContentClick += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != _vars.Columns["browse"]!.Index) return;
+            using var dlg = new FolderBrowserDialog { ShowNewFolderButton = true, UseDescriptionForTitle = true, Description = "Choose the folder for this variable" };
+            var row = _vars.Rows[e.RowIndex];
+            if (row.Cells["path"].Value is string current && Directory.Exists(current)) dlg.InitialDirectory = current;
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            if (row.IsNewRow) row = _vars.Rows[_vars.Rows.Add("", dlg.SelectedPath)];
+            else row.Cells["path"].Value = dlg.SelectedPath;
+        };
+
         var grid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -60,6 +87,16 @@ public sealed class SettingsForm : Form
         Row("Back up after", Flow(_quiet, Hint("minutes without save changes (checkpoint)")));
         Row("Check server every", Flow(_poll, Hint("seconds")));
         Row("Playnite pull timeout", Flow(_pullTimeout, Hint("seconds")));
+        Row("Path variables", _vars);
+        Row("", new Label
+        {
+            Text = "Your own variables for save folders, e.g. GBAROM = D:\\Emulation\\GBA\\ROMS. Use them in games and " +
+                   "collections as %GBAROM%; each PC sets its own folder. Built-ins like %APPDATA% are always available.",
+            AutoSize = true,
+            MaximumSize = new Size(520, 0),
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(4, 2, 0, 0),
+        });
 
         var ok = new Button { Text = "Save", DialogResult = DialogResult.None, AutoSize = true };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
@@ -109,8 +146,30 @@ public sealed class SettingsForm : Form
             MessageBox.Show(this, "Enter the server URL and this PC's API key.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DataGridViewRow row in _vars.Rows)
+        {
+            if (row.IsNewRow) continue;
+            var name = (row.Cells["name"].Value as string ?? "").Trim().Trim('%').ToUpperInvariant();
+            var path = (row.Cells["path"].Value as string ?? "").Trim();
+            if (name.Length == 0 && path.Length == 0) continue;
+            string? problem = null;
+            if (!PathTemplate.IsValidVariableName(name))
+                problem = $"\"{name}\" can't be used as a variable name. Use letters, digits and _ (not starting with a digit), and not a built-in like APPDATA.";
+            else if (variables.ContainsKey(name))
+                problem = $"%{name}% is listed twice.";
+            else if (!Path.IsPathFullyQualified(path))
+                problem = $"%{name}% needs a full folder path, like D:\\Emulation\\GBA\\ROMS.";
+            if (problem is not null)
+            {
+                MessageBox.Show(this, problem, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            variables[name] = path;
+        }
         Result = new AgentConfig
         {
+            PathVariables = variables,
             ServerUrl = _url.Text.Trim(),
             ApiKey = _key.Text.Trim(),
             MachineId = _original.MachineId,

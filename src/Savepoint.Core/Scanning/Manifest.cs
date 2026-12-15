@@ -13,19 +13,29 @@ public sealed record ManifestEntry(string Path, string Hash, long Size, DateTime
     public static ManifestEntry FromDto(FileEntryDto d) => new(d.Path, d.Hash, d.Size, Time.Normalize(d.Mtime));
 }
 
+/// <summary>A file left out of a manifest on purpose (e.g. over the size limit).</summary>
+public sealed record SkippedFile(string Path, long Size, string Reason = SkippedFile.TooLarge)
+{
+    public const string TooLarge = "too_large";
+}
+
 public sealed class Manifest
 {
     public static readonly Manifest Empty = new(Array.Empty<ManifestEntry>());
 
     private readonly Dictionary<string, ManifestEntry> _byPath;
 
-    public Manifest(IEnumerable<ManifestEntry> entries)
+    public Manifest(IEnumerable<ManifestEntry> entries, IEnumerable<SkippedFile>? skipped = null)
     {
         Entries = entries.OrderBy(e => e.Path, StringComparer.Ordinal).ToList();
         _byPath = Entries.ToDictionary(e => e.Path, StringComparer.Ordinal);
+        Skipped = skipped?.OrderBy(s => s.Path, StringComparer.Ordinal).ToList() ?? (IReadOnlyList<SkippedFile>)Array.Empty<SkippedFile>();
     }
 
     public IReadOnlyList<ManifestEntry> Entries { get; }
+
+    /// <summary>Files found but deliberately not included; never uploaded, never touched by restores.</summary>
+    public IReadOnlyList<SkippedFile> Skipped { get; }
     public int Count => Entries.Count;
     public bool IsEmpty => Entries.Count == 0;
     public long TotalSize => Entries.Sum(e => e.Size);
