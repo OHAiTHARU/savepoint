@@ -104,7 +104,7 @@ public class CollectionFolderTests : IDisposable
     [Fact]
     public void ListsGameFoldersOnly()
     {
-        foreach (var d in new[] { "Pokemon Emerald", "Metroid Fusion", ".hidden" }) Directory.CreateDirectory(Path.Combine(_dir, d));
+        foreach (var d in new[] { "Pokemon Emerald", "Metroid Fusion", ".stfolder" }) Directory.CreateDirectory(Path.Combine(_dir, d));
         File.WriteAllText(Path.Combine(_dir, "loose.gba"), "x");
         Assert.Equal(new[] { "Metroid Fusion", "Pokemon Emerald" }, CollectionFolders.List(_dir));
         Assert.Empty(CollectionFolders.List(Path.Combine(_dir, "missing")));

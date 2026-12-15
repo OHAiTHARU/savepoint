@@ -3,8 +3,8 @@ namespace Savepoint.Core.Sync;
 /// <summary>Finding the game folders inside a collection's root.</summary>
 public static class CollectionFolders
 {
-    /// <summary>Immediate subfolders of <paramref name="root"/> that can be games: not hidden
-    /// or system folders, not symlinks/junctions, and with names the server accepts.</summary>
+    /// <summary>Immediate subfolders of <paramref name="root"/> that can be games: not hidden,
+    /// system or dot-folders, not symlinks/junctions, and with names the server accepts.</summary>
     public static IReadOnlyList<string> List(string root)
     {
         if (!Directory.Exists(root)) return Array.Empty<string>();
@@ -25,7 +25,8 @@ public static class CollectionFolders
         }
         foreach (var d in dirs)
         {
-            if (IsUsableName(d.Name)) names.Add(d.Name);
+            // Dot-folders (.git, Syncthing's .stfolder, …) are never games, hidden or not.
+            if (IsUsableName(d.Name) && !d.Name.StartsWith('.')) names.Add(d.Name);
         }
         names.Sort(StringComparer.OrdinalIgnoreCase);
         return names;
